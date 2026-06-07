@@ -41,6 +41,8 @@ IGNORE_DIRS = _config.get("ignore_dirs", [".git", "__pycache__", "node_modules",
 MIN_SESSION_SECONDS = _config.get("min_session_seconds", 10)
 MERGE_GAP_SECONDS = _config.get("merge_gap_seconds", 300)
 CROSS_PROJECT_MERGE = _config.get("cross_project_merge", False)
+DAILY_GOAL_HOURS    = _config.get("daily_goal_hours", 4)
+WEEKLY_GOAL_HOURS   = _config.get("weekly_goal_hours", 20)
 
 # --- Platform-aware paths ---
 DB_PATH = os.path.join(PROJECT_ROOT, "devlog.db")

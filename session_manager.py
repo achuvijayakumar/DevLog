@@ -5,6 +5,8 @@ import json
 import os
 import config
 
+logger = config.setup_logging("devlog.session")
+
 IDLE_TIMEOUT = timedelta(seconds=config.IDLE_TIMEOUT_SECONDS)
 MIN_SESSION_SECONDS = config.MIN_SESSION_SECONDS
 ACTIVE_SESSION_FILE = config.ACTIVE_SESSION_FILE
@@ -53,7 +55,7 @@ def activity_detected(project, git_branch=None, category="default"):
             current_project = project
             current_git_branch = git_branch
             current_category = category
-            print(f"[START] {project} ({git_branch}) [{category}] @ {now.strftime('%Y-%m-%d %H:%M:%S')}")
+            logger.info(f"[START] {project} ({git_branch}) [{category}] @ {now.strftime('%Y-%m-%d %H:%M:%S')}")
             write_active_session()
         else:
             # Throttled update of the active session file mtime (every 30s)
@@ -87,10 +89,10 @@ def end_session_no_lock():
     duration = int((end - current_session_start).total_seconds())
     
     if duration >= MIN_SESSION_SECONDS:
-        print(f"[END] {current_project} ({current_git_branch}) @ {end.strftime('%Y-%m-%d %H:%M:%S')} (Duration: {duration}s)")
+        logger.info(f"[END] {current_project} ({current_git_branch}) @ {end.strftime('%Y-%m-%d %H:%M:%S')} (Duration: {duration}s)")
         db.insert_session(current_project, current_session_start, end, git_branch=current_git_branch, category=current_category)
     else:
-        print(f"[CANCELLED] {current_project} session ignored ({duration}s < {MIN_SESSION_SECONDS}s min).")
+        logger.debug(f"[CANCELLED] {current_project} session ignored ({duration}s < {MIN_SESSION_SECONDS}s min).")
 
     current_session_start = None
     last_activity = None
@@ -128,16 +130,16 @@ def recover_orphaned_session():
             # The file is now touched regularly during activity.
             # mtime represents the last recorded activity.
             last_activity_time = datetime.fromtimestamp(os.path.getmtime(ACTIVE_SESSION_FILE))
-            
+
             # Use whichever is later: start_time + buffer OR the file's mtime
             inferred_end = max(last_activity_time, start_time + timedelta(seconds=MIN_SESSION_SECONDS))
             duration = int((inferred_end - start_time).total_seconds())
-            
+
             if duration >= MIN_SESSION_SECONDS:
-                print(f"[RECOVERY] Recovered orphaned session for {project}. Duration: {duration}s")
+                logger.info(f"[RECOVERY] Recovered orphaned session for {project}. Duration: {duration}s")
                 db.insert_session(project, start_time, inferred_end, git_branch=branch, category=cat)
-                
+
     except Exception as e:
-        print(f"[RECOVERY] Failed to recover session: {e}")
+        logger.exception(f"[RECOVERY] Failed to recover session: {e}")
         
     clear_active_session()
