@@ -9,6 +9,8 @@ import db
 import session_manager as sm
 import config
 
+logger = config.setup_logging("devlog.tracker")
+
 # An event counts as activity only when it carries a verified human-editor
 # signature. Bots that open(path, 'w') leave no such trace and are dropped.
 # Pattern set: vim probe/swap/undo, emacs lock/backup, generic tilde backup,
@@ -24,6 +26,7 @@ EDITOR_ARTIFACT_RE = re.compile(
       | \..*\.tmp
       | \..*\.tmp\.\w+
       | \..*\.sb-[\w-]+
+      | \..+\.[A-Za-z0-9_-]{4,}$
     )$""",
     re.VERBOSE,
 )
@@ -105,10 +108,14 @@ class CodeHandler(FileSystemEventHandler):
             branch = get_git_branch(project_root)
             sm.activity_detected(project, branch, category)
 
+    def on_modified(self, event):
+        if event.is_directory:
+            return
+        self._handle_event(event, event.src_path)
+
     def on_moved(self, event):
-        # The only path to a tracked event: an editor atomically renaming
-        # its temp/swap file over the target. The src basename carries the
-        # editor signature; the dest is the real file being edited.
+        # Atomic-write editors (VS Code, JetBrains) rename a temp file over the
+        # target. The src basename carries the editor signature; dest is the real file.
         if event.is_directory:
             return
         src_name = os.path.basename(event.src_path)
@@ -119,18 +126,18 @@ class CodeHandler(FileSystemEventHandler):
 observer = Observer()
 
 if not WATCH_ROOTS:
-    print("[WARNING] No watch paths configured in config.json. Tracking will not work.")
+    logger.warning("No watch paths configured in config.json. Tracking will not work.")
 else:
     for path in WATCH_ROOTS.keys():
         if os.path.exists(path):
-            print(f"Scheduling watcher for: {path}")
+            logger.info(f"Scheduling watcher for: {path}")
             observer.schedule(CodeHandler(), path, recursive=True)
         else:
-            print(f"[ERROR] Watch path does not exist: {path}")
+            logger.error(f"Watch path does not exist: {path}")
 
 observer.start()
 
-print("DevLog tracking started...")
+logger.info("DevLog tracking started...")
 
 try:
     while True:
@@ -138,10 +145,10 @@ try:
         sm.check_idle()
 
 except KeyboardInterrupt:
-    print("Stopping observer...")
+    logger.info("Stopping observer...")
     observer.stop()
 except Exception as e:
-    print(f"Tracker encountered an error: {e}")
+    logger.exception(f"Tracker encountered an error: {e}")
     observer.stop()
 finally:
     # Ensure current session data is logged to DB safely on exit
