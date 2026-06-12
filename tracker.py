@@ -11,10 +11,10 @@ import config
 
 logger = config.setup_logging("devlog.tracker")
 
-# An event counts as activity only when it carries a verified human-editor
-# signature. Bots that open(path, 'w') leave no such trace and are dropped.
-# Pattern set: vim probe/swap/undo, emacs lock/backup, generic tilde backup,
-# VS Code / Cursor / JetBrains atomic-write temp names.
+# Atomic-write temp names seen as the src of a rename: vim probe/swap/undo,
+# emacs lock/backup, generic tilde backup, VS Code / Cursor / JetBrains temp
+# names. Only consulted for on_moved src paths, so the broad final pattern
+# (any hidden dotted name) is safe here.
 EDITOR_ARTIFACT_RE = re.compile(
     r"""^(
         4913
@@ -30,6 +30,29 @@ EDITOR_ARTIFACT_RE = re.compile(
     )$""",
     re.VERBOSE,
 )
+
+# Narrow artifact set that proves a human editor is open in a project:
+# vim probe/swap/undo, tilde backups, emacs locks. Deliberately excludes the
+# broad dotted-name pattern above, which would false-positive on hidden
+# config/state files written by daemons (.env.local, .foo.json, ...).
+EDITOR_PRESENCE_RE = re.compile(
+    r"""^(
+        4913
+      | \..*\.sw[a-z]
+      | .*\.sw[a-z]
+      | .*~
+      | \.\#.*
+      | .*\.un~
+    )$""",
+    re.VERBOSE,
+)
+
+# Plain on_modified events (direct-write editors like vim, or scripts) count
+# as activity only while a human editor has recently been seen in the same
+# project. Daemons that rewrite state files (trading systems, cron jobs)
+# never produce editor artifacts, so their writes are dropped.
+EDITOR_PRESENCE_WINDOW_SEC = config.IDLE_TIMEOUT_SECONDS
+_editor_presence = {}  # project_name -> last artifact-event timestamp
 
 # Initialize database and recover any stranded sessions from previous crash
 db.init()
@@ -80,7 +103,7 @@ _last_seen = {}
 DEBOUNCE_SEC = 2
 
 class CodeHandler(FileSystemEventHandler):
-    def _handle_event(self, event, file_path):
+    def _handle_event(self, event, file_path, require_presence=False):
         file_name = os.path.basename(file_path)
 
         # 1. Ignore own internal files
@@ -104,14 +127,34 @@ class CodeHandler(FileSystemEventHandler):
         _last_seen[file_path] = now
 
         project, project_root, category = resolve_project(file_path)
-        if project:
-            branch = get_git_branch(project_root)
-            sm.activity_detected(project, branch, category)
+        if not project:
+            return
+
+        if require_presence:
+            if EDITOR_PRESENCE_RE.match(file_name):
+                # The artifact itself is human activity (vim swap writes, etc.)
+                _editor_presence[project] = now
+            elif now - _editor_presence.get(project, 0) > EDITOR_PRESENCE_WINDOW_SEC:
+                logger.debug(f"[DROP] {file_path}: no recent editor presence in '{project}'")
+                return
+        else:
+            # Atomic-write rename is itself proof of an open editor
+            _editor_presence[project] = now
+
+        branch = get_git_branch(project_root)
+        sm.activity_detected(project, branch, category)
+
+    def on_created(self, event):
+        # Editor artifacts (vim's 4913 probe, swap files) arrive as creates;
+        # they refresh presence. Plain file creates are gated like modifies.
+        if event.is_directory:
+            return
+        self._handle_event(event, event.src_path, require_presence=True)
 
     def on_modified(self, event):
         if event.is_directory:
             return
-        self._handle_event(event, event.src_path)
+        self._handle_event(event, event.src_path, require_presence=True)
 
     def on_moved(self, event):
         # Atomic-write editors (VS Code, JetBrains) rename a temp file over the
